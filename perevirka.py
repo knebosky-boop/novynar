@@ -3672,6 +3672,168 @@ for _т in ["Уряд обіцяє доступні ціни на газ для 
            "банкоматах Дніпра вистачає, повідомили в НБУ."]:
     check("«%s» — проходить" % _т[:34], n.passes_filters(_т, False, "dobropillya_td")[0], n.passes_filters(_т, False, "dobropillya_td")[1])
 
+# ─────────────────────────  04.12.2026: дедуп подій моделлю  ─────────────────────────
+block("04.12.2026 — дедуп подій моделлю: одна подія — одна новина; будь-який збій = «нова»")
+import json as _json
+_ev_zb = (n.requests.post, n.api, getattr(config, "ANTHROPIC_API_KEY", ""), config.EVENT_DEDUP,
+          config.EVENT_DEDUP_DAILY_CAP, getattr(config, "OWNER_ID", 0), n.time.time)
+_ev_calls, _ev_plan, _ev_listy = [], [], []
+
+
+class _EvResp(object):
+    def __init__(self, status, body):
+        self.status_code, self._b = status, body
+        self.text = body if isinstance(body, str) else _json.dumps(body)
+
+    def json(self):
+        if isinstance(self._b, str):
+            raise ValueError("не JSON")
+        return self._b
+
+
+def _ev_post(url, headers=None, json=None, timeout=None):
+    _ev_calls.append({"url": url, "headers": headers, "json": json})
+    r = _ev_plan.pop(0) if _ev_plan else ("ok", 0, False)
+    if r[0] == "http":
+        return _EvResp(r[1], "overloaded")
+    if r[0] == "boom":
+        raise n.requests.exceptions.ConnectionError("мережа")
+    if r[0] == "raw":
+        return _EvResp(200, {"content": [{"type": "text", "text": r[1]}], "usage": {}})
+    return _EvResp(200, {"content": [{"type": "text", "text": '{"same": %d, "refutation": %s}' % (r[1], "true" if r[2] else "false")}],
+                         "usage": {"input_tokens": 900, "cache_read_input_tokens": 4000, "output_tokens": 12}})
+
+
+def _ev_told():
+    with n.db() as c:
+        c.execute(n.EVENT_SQL)
+        return [dict(r) for r in c.execute("SELECT channel, text, ts FROM told ORDER BY id")]
+
+
+_T0 = 1796380200            # 04.12.2026 12:30 за Києвом: середина години
+try:
+    fresh_db()
+    n.requests.post = _ev_post
+    n.api = lambda method, **kw: (_ev_listy.append((method, kw)) or {"message_id": 1})
+    n.time.time = lambda: _T0
+    config.OWNER_ID = 777
+    КРАКІВ = "Стрілянина в центрі Кракова: за попередніми даними, п'ятеро загиблих, нападника затримано."
+    КРАКІВ2 = "Нападавший в Кракове был в военной одежде, число погибших выросло до шести, сообщает полиция."
+    ДНІПРО = "У Дніпрі внаслідок нічної атаки пошкоджено ТЕЦ, без світла кілька районів міста."
+
+    config.ANTHROPIC_API_KEY = ""
+    check("без ключа — вимкнено: None, моделі не питаємо, у пам'ять не пишемо",
+          n.same_event("tgp_news", КРАКІВ) is None and not _ev_calls and not _ev_told())
+    config.ANTHROPIC_API_KEY = "sk-test"
+    config.EVENT_DEDUP = False
+    check("EVENT_DEDUP = False — вимкнено", n.same_event("tgp_news", КРАКІВ) is None and not _ev_calls and not _ev_told())
+    config.EVENT_DEDUP = True
+
+    check("перша новина: порівнювати ні з чим — без запиту, запам'ятали",
+          n.same_event("tgp_news", КРАКІВ) is None and not _ev_calls and len(_ev_told()) == 1)
+
+    _ev_plan[:] = [("ok", 1, False)]
+    r = n.same_event("yigal_levin", КРАКІВ2)
+    check("та сама подія іншою мовою — зрізано, названо першу новину", r == ("tgp_news", КРАКІВ[:60]), repr(r))
+    check("зрізану не запам'ятовуємо (порівнюємо лише з надісланим)", len(_ev_told()) == 1)
+    q = _ev_calls[-1]
+    тіло = "".join(b["text"] for b in q["json"]["messages"][0]["content"])
+    check("запит: адреса, ключ у заголовку, модель і правило з config",
+          q["url"] == n.EVENT_URL and q["headers"]["x-api-key"] == "sk-test"
+          and q["json"]["model"] == config.EVENT_DEDUP_MODEL and q["json"]["system"] == config.EVENT_DEDUP_PROMPT)
+    check("запит: «НАДІСЛАНІ: 1. [час · канал] текст» і «НОВА [час · канал]: текст»",
+          тіло.startswith("НАДІСЛАНІ:\n1. [04.12 12:30 · tgp_news] Стрілянина")
+          and "\n\nНОВА [04.12 12:30 · yigal_levin]: Нападавший" in тіло, тіло[:90])
+
+    _ev_plan[:] = [("ok", 0, False)]
+    check("інша подія — None, запам'ятали", n.same_event("smolii_ukraine", ДНІПРО) is None and len(_ev_told()) == 2)
+    _ev_plan[:] = [("ok", 1, True)]
+    check("спростування — окрема новина: None, запам'ятали",
+          n.same_event("chorleb", "Поліція Кракова спростувала: стрілянини не було, це були навчання.") is None
+          and len(_ev_told()) == 3)
+    _ev_plan[:] = [("ok", 9, False)]
+    check("номер поза списком — вважаємо новою", n.same_event("chorleb", "Зовсім інша новина про погоду в Карпатах на вихідні.") is None)
+
+    k = len(_ev_calls)
+    check("короткий підпис (< %s знаків) моделі не показуємо" % config.EVENT_DEDUP_MIN_CHARS,
+          n.same_event("tgp_news", "Наслідки удару.") is None and len(_ev_calls) == k)
+
+    # збої: кожен = «нова», новина не губиться
+    for назва, план in (("HTTP 529", ("http", 529)), ("обрив мережі", ("boom",)), ("відповідь не JSON", ("raw", "не знаю"))):
+        n.set_state("event_fails", 0)
+        _ev_plan[:] = [план]
+        b = len(_ev_told())
+        check("збій «%s» — новина йде як нова і запам'ятовується" % назва,
+              n.same_event("tgp_news", "Новина номер %s про зовсім окрему подію в місті Н." % назва) is None
+              and len(_ev_told()) == b + 1)
+    n.set_state("event_fails", 0)
+    _ev_listy[:] = []
+    _ev_plan[:] = [("http", 400)] * 3
+    for i in range(3):
+        n.same_event("tgp_news", "Чергова окрема новина для перевірки тривоги, випуск %s." % i)
+    check("три збої поспіль — один лист власниці, повз дзеркало",
+          len(_ev_listy) == 1 and _ev_listy[0][0] == "sendMessage" and _ev_listy[0][1].get("chat_id") == 777
+          and "Фільтр повторів не працює" in _ev_listy[0][1].get("text", "") and n.MIRROR == [], repr(_ev_listy)[:120])
+    k = len(_ev_calls)
+    check("після трьох збоїв — пауза: модель не чіпаємо, новини йдуть",
+          n.same_event("tgp_news", "Ще одна окрема новина під час паузи фільтра повторів.") is None and len(_ev_calls) == k)
+    _ev_plan[:] = [("http", 400)] * 3
+    n.set_state("event_pause", 0)
+    for i in range(3):
+        n.same_event("tgp_news", "Друга серія збоїв того самого дня, випуск %s, окрема новина." % i)
+    check("другого листа того ж дня немає", len(_ev_listy) == 1)
+    n.set_state("event_pause", 0)
+
+    # денна стеля
+    config.EVENT_DEDUP_DAILY_CAP = int(_json.loads(n.get_state("event_day"))["calls"])
+    k = len(_ev_calls)
+    check("денна стеля — модель не питаємо, новина йде",
+          n.same_event("tgp_news", "Новина після денної стелі запитів, теж окрема подія.") is None and len(_ev_calls) == k)
+    config.EVENT_DEDUP_DAILY_CAP = 400
+    d = _json.loads(n.get_state("event_day"))
+    check("лічильники доби: запити, зрізи, токени", d["calls"] >= 10 and d["cut"] == 1 and d["in"] >= 900 and d["cached"] >= 4000, repr(d))
+
+    # вікно 12 годин і шматок для кешу
+    fresh_db()
+    n.event_note("tgp_news", "Стара новина: понад дванадцять годин тому, у вікно не потрапляє.", _T0 - 13 * 3600)
+    n.event_note("tgp_news", "Ранкова новина: шість годин тому, у вікні.", _T0 - 6 * 3600)
+    n.event_note("chorleb", "Свіжа новина: десять хвилин тому, у поточній годині.", _T0 - 600)
+    _ev_plan[:] = [("ok", 2, False)]
+    r = n.same_event("yigal_levin", "Повтор свіжої новини іншими словами, достатньо довгий текст.")
+    бл = _ev_calls[-1]["json"]["messages"][0]["content"]
+    check("вікно 12 год: старша новина моделі не показана", "Стара новина" not in "".join(b["text"] for b in бл))
+    check("шматок для кешу: надіслане до поточної години — окремо, з cache_control",
+          len(бл) == 2 and бл[0].get("cache_control") == {"type": "ephemeral"} and "Ранкова" in бл[0]["text"]
+          and "cache_control" not in бл[1] and бл[1]["text"].startswith("2. [") and "НОВА [" in бл[1]["text"])
+    check("номер зі списку → саме та новина", r == ("chorleb", "Свіжа новина: десять хвилин тому, у поточній годині."[:60]), repr(r))
+    n.time.time = lambda: _T0 + 3600 * 0 + 1500      # та сама година, пізніше
+    n.event_note("tgp_news", "Ще одна свіжа новина тієї самої години.", _T0 + 900)
+    _ev_plan[:] = [("ok", 0, False)]
+    n.same_event("yigal_levin", "Інша новина тієї ж години, достатньо довга, щоб піти до моделі.")
+    check("у межах години кешований шматок не міняється",
+          _ev_calls[-1]["json"]["messages"][0]["content"][0]["text"] == бл[0]["text"])
+
+    # у головному обході: після фільтрів і словесного дедупу, до надсилання
+    fresh_db()
+    n.time.time = _ev_zb[6]
+    _надіслано = []
+    _fc, _bc, _ss = n.fetch_channel, n.broadcast, n.sources
+    try:
+        n.sources = lambda: [{"channel": "tgp_news", "title": "ТГП", "last_id": 10}]
+        n.fetch_channel = lambda ch: ("ТГП", [
+            {"id": 11, "text": КРАКІВ + " Поліція оточила квартал, триває операція.", "photo": None, "video": None, "link": "l11"},
+            {"id": 12, "text": КРАКІВ2 + " Мотивы нападавшего пока неизвестны, идёт следствие.", "photo": None, "video": None, "link": "l12"}])
+        n.broadcast = lambda post, title: _надіслано.append(post["id"]) or True
+        _ev_plan[:] = [("ok", 1, False)]
+        n.round_trip()
+        check("обхід: перша новина пішла, повтор події зрізано до надсилання", _надіслано == [11], repr(_надіслано))
+    finally:
+        n.fetch_channel, n.broadcast, n.sources = _fc, _bc, _ss
+finally:
+    (n.requests.post, n.api, config.ANTHROPIC_API_KEY, config.EVENT_DEDUP,
+     config.EVENT_DEDUP_DAILY_CAP, config.OWNER_ID, n.time.time) = _ev_zb
+
+
 print("\n" + "═" * 62)
 print("  ПІДСУМОК: %s правильно, %s помилок" % (PASS, FAIL))
 print("═" * 62)

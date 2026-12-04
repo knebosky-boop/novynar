@@ -75,6 +75,7 @@ jobs:
           NOVYNAR_MIRROR_KEY: ${{ secrets.NOVYNAR_MIRROR_KEY }}
           NOVYNAR_MIRROR_HOST: ${{ secrets.NOVYNAR_MIRROR_HOST }}
           NOVYNAR_MIRROR_HOSTKEY: ${{ secrets.NOVYNAR_MIRROR_HOSTKEY }}
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
           TZ: Europe/Kyiv
         run: python novynar.py --loop-minutes 18
 

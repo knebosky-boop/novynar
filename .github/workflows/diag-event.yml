@@ -1,0 +1,23 @@
+name: diag-event
+# 04.12.2026: жива перевірка дедупу подій — ключ, модель і формат запиту. Два запити до моделі,
+# нікому нічого не шле, базу не чіпає. Запуск руками: gh workflow run diag-event.yml
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  proba:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - run: pip install -q -r requirements.txt
+      - name: Два запити до моделі
+        env:
+          BOT_TOKEN: "0:diag"
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          TZ: Europe/Kyiv
+        run: python -c "import novynar as n; print('ключ є' if n.event_on() else 'КЛЮЧА НЕМАЄ'); print(n.event_selftest())"

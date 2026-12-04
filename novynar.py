@@ -2699,6 +2699,183 @@ def flush_queue(reason=""):
     return len(rows)
 
 
+
+# ─────────────────────────────  дедуп подій моделлю  ─────────────────────────────
+# 04.12.2026. Правило й перемикачі — config.py, «Дедуп подій моделлю». Тут: пам'ять надісланого (таблиця told),
+# один запит до моделі на новину і головне — будь-який збій означає «нова подія».
+EVENT_SQL = ("CREATE TABLE IF NOT EXISTS told (id INTEGER PRIMARY KEY AUTOINCREMENT, "
+             "channel TEXT, text TEXT, ts INTEGER)")
+EVENT_URL = "https://api.anthropic.com/v1/messages"
+
+
+def event_on():
+    return bool(getattr(config, "EVENT_DEDUP", False) and getattr(config, "ANTHROPIC_API_KEY", ""))
+
+
+def event_plain(text):
+    """Текст для моделі: без розмітки й посилань, одним рядком."""
+    t = re.sub(r"https?://\S+", "", visible(text or ""))
+    return re.sub(r"\s+", " ", t).strip()
+
+
+def event_note(channel, text, ts=None):
+    """Запам'ятати надіслану новину — з нею порівнюватимемо наступні."""
+    with db() as c:
+        c.execute(EVENT_SQL)
+        c.execute("INSERT INTO told (channel, text, ts) VALUES (?,?,?)",
+                  (channel, event_plain(text)[:int(getattr(config, "EVENT_DEDUP_NEW_CHARS", 700))],
+                   int(ts or time.time())))
+
+
+def event_lines(rows, first=1):
+    k = int(getattr(config, "EVENT_DEDUP_OLD_CHARS", 260))
+    return ["%d. [%s · %s] %s" % (first + i, time.strftime("%d.%m %H:%M", time.localtime(r["ts"])),
+                                  r["channel"], (r["text"] or "")[:k]) for i, r in enumerate(rows)]
+
+
+def event_blocks(rows, channel, new, now):
+    """Запит до моделі двома шматками. Перший — надіслане до початку поточної години: він однаковий
+    у всіх запитах цієї години (початок вікна теж округлено до години), тож модель бере його з кешу
+    вдесятеро дешевше. Другий — надіслане за поточну годину і сама нова новина."""
+    hour0 = now // 3600 * 3600
+    old = [r for r in rows if r["ts"] < hour0]
+    cur = rows[len(old):]
+    head = "НАДІСЛАНІ:\n"
+    nova = "НОВА [%s · %s]: %s" % (time.strftime("%d.%m %H:%M", time.localtime(now)), channel,
+                                   new[:int(getattr(config, "EVENT_DEDUP_NEW_CHARS", 700))])
+    blocks = []
+    if old:
+        blocks.append({"type": "text", "text": head + "\n".join(event_lines(old)) + "\n",
+                       "cache_control": {"type": "ephemeral"}})
+        head = ""
+    blocks.append({"type": "text",
+                   "text": head + "\n".join(event_lines(cur, first=len(old) + 1)) + ("\n" if cur else "") + "\n" + nova})
+    return blocks
+
+
+def event_ask(blocks):
+    """Один запит до моделі: (номер надісланої або 0, чи спростування, витрата токенів). Збій — виняток."""
+    import json
+    r = requests.post(
+        EVENT_URL,
+        headers={"x-api-key": config.ANTHROPIC_API_KEY, "anthropic-version": "2023-06-01",
+                 "content-type": "application/json"},
+        json={"model": config.EVENT_DEDUP_MODEL, "max_tokens": 60, "system": config.EVENT_DEDUP_PROMPT,
+              "messages": [{"role": "user", "content": blocks}]},
+        timeout=getattr(config, "EVENT_DEDUP_TIMEOUT", 20))
+    if r.status_code != 200:
+        raise RuntimeError("HTTP %s: %s" % (r.status_code, (r.text or "")[:200].replace("\n", " ")))
+    j = r.json()
+    txt = "".join(b.get("text", "") for b in j.get("content", []) if b.get("type") == "text")
+    m = re.search(r"\{.*\}", txt, re.S)
+    if not m:
+        raise ValueError("відповідь без JSON: %r" % txt[:80])
+    a = json.loads(m.group(0))
+    return int(a.get("same") or 0), bool(a.get("refutation")), (j.get("usage") or {})
+
+
+def event_day():
+    """Лічильники доби: запити, зрізи, токени (state event_day) — щоб бачити ціну і тримати стелю."""
+    import json
+    today = time.strftime("%Y-%m-%d")
+    try:
+        d = json.loads(get_state("event_day", "") or "{}")
+    except ValueError:
+        d = {}
+    if d.get("d") != today:
+        d = {"d": today, "calls": 0, "cut": 0, "in": 0, "cached": 0, "out": 0}
+    return d
+
+
+def event_failed(e):
+    """Збій моделі: новина йде як нова; три поспіль — лист власниці (раз на добу) і пауза."""
+    fails = int(get_state("event_fails", 0) or 0) + 1
+    set_state("event_fails", fails)
+    log.warning("дедуп подій: модель не відповіла (%s) — новину надсилаю як нову", e)
+    if fails < int(getattr(config, "EVENT_DEDUP_FAILS_ALARM", 3)):
+        return
+    set_state("event_fails", 0)
+    set_state("event_pause", int(time.time()) + int(getattr(config, "EVENT_DEDUP_PAUSE_MIN", 30)) * 60)
+    today = time.strftime("%Y-%m-%d")
+    owner = getattr(config, "OWNER_ID", 0)
+    if owner and get_state("event_alarm", "") != today:
+        set_state("event_alarm", today)
+        try:
+            _pulse_say(owner, "⚠️ Фільтр повторів не працює: %s\nНовини йдуть без нього. "
+                              "Запрацює модель — увімкнеться сам." % str(e)[:200])
+        except Exception as e2:
+            log.warning("дедуп подій: лист власниці не пішов (%s)", e2)
+
+
+def same_event(channel, text):
+    """Чи це подія, яку читач уже отримав. Повертає (канал, початок тієї новини) або None.
+    Нову подію одразу запам'ятовує: після цієї перевірки новина завжди йде далі (надсилання, черга, придержка)."""
+    if not event_on():
+        return None
+    import json
+    now = int(time.time())
+    new = event_plain(text)
+    start = (now - int(getattr(config, "EVENT_DEDUP_HOURS", 12)) * 3600) // 3600 * 3600
+    with db() as c:
+        c.execute(EVENT_SQL)
+        c.execute("DELETE FROM told WHERE ts < ?", (now - 48 * 3600,))
+        rows = [dict(r) for r in c.execute(
+            "SELECT channel, text, ts FROM told WHERE ts >= ? ORDER BY ts, id", (start,))]
+    hit = None
+    day = event_day()
+    if not rows or len(new) < int(getattr(config, "EVENT_DEDUP_MIN_CHARS", 25)):
+        pass
+    elif now < int(get_state("event_pause", 0) or 0):
+        pass
+    elif day["calls"] >= int(getattr(config, "EVENT_DEDUP_DAILY_CAP", 400)):
+        if not day.get("capped"):
+            day["capped"] = 1
+            set_state("event_day", json.dumps(day))
+            log.warning("дедуп подій: денна стеля %s запитів — до завтра новини йдуть без нього", day["calls"])
+    else:
+        day["calls"] += 1
+        try:
+            same, refut, u = event_ask(event_blocks(rows, channel, new, now))
+            set_state("event_fails", 0)
+            day["in"] += int(u.get("input_tokens") or 0) + int(u.get("cache_creation_input_tokens") or 0)
+            day["cached"] += int(u.get("cache_read_input_tokens") or 0)
+            day["out"] += int(u.get("output_tokens") or 0)
+            if 1 <= same <= len(rows) and not refut:
+                hit = rows[same - 1]
+                day["cut"] += 1
+            log.info("дедуп подій: %s проти %s надісланих — %s (токени: нових %s, з кешу %s, відповідь %s)",
+                     channel, len(rows),
+                     "та сама, що № %s" % same if hit else ("спростування № %s" % same if refut and same else "нова"),
+                     int(u.get("input_tokens") or 0) + int(u.get("cache_creation_input_tokens") or 0),
+                     int(u.get("cache_read_input_tokens") or 0), int(u.get("output_tokens") or 0))
+        except Exception as e:
+            event_failed(e)
+        set_state("event_day", json.dumps(day))
+    if hit:
+        return hit["channel"], (hit["text"] or "")[:60]
+    event_note(channel, text, now)
+    return None
+
+
+def event_selftest():
+    """Жива перевірка ключа, моделі й формату (workflow diag-event): дві пари, нічого нікому не шле й у базу не пише."""
+    now = int(time.time())
+    rows = [{"channel": "tgp_news", "ts": now - 7200,
+             "text": "Стрілянина в центрі Кракова: за попередніми даними, п'ятеро загиблих, нападника затримано."},
+            {"channel": "smolii_ukraine", "ts": now - 600,
+             "text": "У Дніпрі внаслідок нічної атаки пошкоджено ТЕЦ, без світла кілька районів міста."}]
+    out = []
+    for name, ch, txt in (
+            ("повтор іншою мовою", "yigal_levin", "Нападавший в Кракове был в военной одежде, число погибших выросло до шести, сообщает полиция."),
+            ("інша подія", "ShrikeNews", "Сенат США проголосовал за новый пакет санкций против российского теневого флота.")):
+        try:
+            same, refut, u = event_ask(event_blocks(rows, ch, txt, now))
+            out.append("%s: same=%s refutation=%s usage=%s" % (name, same, refut, dict(u)))
+        except Exception as e:
+            out.append("%s: ЗБІЙ %s" % (name, e))
+    return "модель %s\n%s" % (config.EVENT_DEDUP_MODEL, "\n".join(out))
+
+
 # ─────────────────────────────  головний обхід  ─────────────────────────────
 
 def round_trip():
@@ -2758,6 +2935,11 @@ def round_trip():
             if same:
                 log.info("схоже на вже надіслане з %s (збіг %.0f%%) — %s/%s пропускаю",
                          same[0], same[1] * 100, ch, post["id"])
+                continue
+            ev = same_event(ch, post["text"])        # 04.12.2026: та сама подія іншими словами чи мовою
+            if ev:
+                log.info("та сама подія, що вже надіслана з %s («%s») — %s/%s пропускаю",
+                         ev[0], ev[1], ch, post["id"])
                 continue
 
             if config.HOLD_MINUTES:
