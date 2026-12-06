@@ -3818,6 +3818,8 @@ try:
     n.time.time = _ev_zb[6]
     _надіслано = []
     _fc, _bc, _ss = n.fetch_channel, n.broadcast, n.sources
+    # Блок «тиша» лишає QUIET_HOURS = (23, 8): уночі round_trip кладе в чергу, а не шле (06.12.2026).
+    _ev_quiet, config.QUIET_HOURS = config.QUIET_HOURS, None
     try:
         n.sources = lambda: [{"channel": "tgp_news", "title": "ТГП", "last_id": 10}]
         n.fetch_channel = lambda ch: ("ТГП", [
@@ -3829,10 +3831,34 @@ try:
         check("обхід: перша новина пішла, повтор події зрізано до надсилання", _надіслано == [11], repr(_надіслано))
     finally:
         n.fetch_channel, n.broadcast, n.sources = _fc, _bc, _ss
+        config.QUIET_HOURS = _ev_quiet
 finally:
     (n.requests.post, n.api, config.ANTHROPIC_API_KEY, config.EVENT_DEDUP,
      config.EVENT_DEDUP_DAILY_CAP, config.OWNER_ID, n.time.time) = _ev_zb
 
+
+block("06.12.2026 — заклик задонатити без банки («Подякуйте донатом … фонду»)")
+# chorleb/1135 пішов судді 05.12 (День волонтера): ні реквізитів, ні «збір», ні «ваш».
+def _don(raw, media, ch):
+    return n.passes_filters(n.cut_signature(n.cut_donation(raw), ch), media, ch)
+VOLONTER = 'Завдяки українським волонтерам наша країна вистояла в найтемніші часи навесні 2022 року. Сьогодні волонтери допомагають захисникам та цивільним, часто працюючи в небезпечних умовах, а їхній внесок є критично важливим для наближення перемоги України.\n\nПодякуйте донатом до Дня волонтера улюбленому фонду або знайомому волонтеру.\n\nНа фото — неймовірна Катерина Ножевнікова з колегами з фонду "<a href="https://monstrov.org/">Корпорація монстрів</a>".'
+check("chorleb/1135 «Подякуйте донатом» — прохання про підтримку, не йде",
+      _don(VOLONTER, True, "chorleb")[1].startswith("прохання про підтримку"), _don(VOLONTER, True, "chorleb"))
+check("«Задонатьте хлопцям на дрони» — не йде", not _don("Задонатьте хлопцям на дрони, кожна гривня важлива.", False, "tgp_news")[0])
+check("«Поддержите донатом ребят» — не йде", not _don("Поддержите донатом ребят из 3-й штурмовой, им нужны дроны.", False, "yigal_levin")[0])
+check("dobropillya_td/73813 «Донатиш — отримуєш пільги» (новина про петицію) — іде",
+      _don('<b>Донатиш — отримуєш пільги: в Україні пропонують запровадити «Посвідчення благодійника» в Дії</b>, — <a href="https://sud.ua/">петиція </a>\n\nВоно даватиме право на податкові знижки, <b>позачергове обслуговування в державних установах</b> і бонуси від бізнесу.', True, "dobropillya_td")[0])
+check("«Середній донат українців зріс» — прикметник, не наказ, новина",
+      n.is_support_plea("Середній донат українців зріс до 300 грн, — дані Монобанку за листопад.") is None)
+check("chorleb/644 «підписавшись на щомісячний донат» — «-ний» не наказ",
+      n.is_support_plea("стати його куратором, підписавшись на щомісячний донат.") is None)
+check("цитата «Підтримайте донатом армію», — Зеленський — новина",
+      n.is_support_plea("«Підтримайте донатом армію, бо зима буде важкою», — Зеленський у зверненні.") is None)
+_plea2 = config.SUPPORT_PLEA_PATTERNS
+config.SUPPORT_PLEA_PATTERNS = _plea2[:3]
+check("мутація: без нових візерунків chorleb/1135 знову проходить — ріже саме це правило",
+      _don(VOLONTER, True, "chorleb")[0])
+config.SUPPORT_PLEA_PATTERNS = _plea2
 
 print("\n" + "═" * 62)
 print("  ПІДСУМОК: %s правильно, %s помилок" % (PASS, FAIL))
