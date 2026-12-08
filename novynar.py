@@ -798,6 +798,34 @@ def is_channel_promo(text):
     return None
 
 
+def is_video_promo(text):
+    """Анонс ролика або порада подивитись чужий (09.12.2026, слово судді «Різати»).
+
+    «Друзья, новое видео!» з YouTube (ToBeOr_Official/22303), «Yarnhub радует новой
+    анимацией» (yigal_levin/104395). Повертає збіг або ""."""
+    vis = re.sub(r"\s+", " ", visible(text)).strip().lower()
+    head = vis[:getattr(config, "VIDEO_PROMO_HEAD_LEN", 80)]
+    m = re.search(getattr(config, "VIDEO_PROMO_HEAD", r"$^"), head)
+    if m and re.search(r"youtu\.?be", text or "", re.IGNORECASE):
+        return m.group(0)
+    for pat in getattr(config, "CONTENT_PROMO_PATTERNS", []):
+        m = re.search(pat, vis)
+        if m:
+            return m.group(0)
+    return ""
+
+
+def is_holiday_greeting(text):
+    """Коротке привітання зі святом (yigal_levin/104412, Ханука; 09.12.2026)."""
+    if bare_len(text) > getattr(config, "HOLIDAY_MAX_LEN", 200):
+        return ""
+    low = visible(text).lower()
+    m = re.search(getattr(config, "HOLIDAY_PATTERNS", r"$^"), low)
+    if not m or not re.search(getattr(config, "HOLIDAY_GREET", r"$^"), low):
+        return ""
+    return m.group(0)
+
+
 def is_channel_folder_promo(text):
     """Запрошення в папку чужих каналів (t.me/addlist/…) у тілі поста.
 
@@ -1437,6 +1465,12 @@ def passes_filters(text, has_media, channel=None, is_reply=False, reply_text="")
         return False, "реклама чужого каналу"
     if is_channel_folder_promo(text):
         return False, "реклама чужих каналів (папка t.me/addlist)"
+    vpromo = is_video_promo(text)
+    if vpromo:
+        return False, "анонс чи порада ролика («%s»)" % vpromo
+    holiday = is_holiday_greeting(text)
+    if holiday:
+        return False, "привітання зі святом («%s»)" % holiday
     sub = is_channel_subscribe_promo(text, channel)
     if sub:
         return False, "реклама чужого каналу («%s» + посилання на канал)" % sub
