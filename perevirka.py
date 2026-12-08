@@ -3878,10 +3878,57 @@ check("новина з рядком-підписом «Підпишіться н
 _r = _papka("СБУ вилучила в посадовця Міноборони папку з документами про закупівлю дронів на 40 млн грн. "
             "Йому повідомили про підозру в розтраті, суд обере запобіжний захід завтра.", False, "tgp_news")
 check("слово «папка» в новині без посилання t.me/addlist — новина йде", _r[0], _r)
+# 08.12.2026 (2): 22304 ловить і правило заклику підписатися («Подпишитесь» + чужі канали), тож вимикаємо обидва.
 _papka_pat, config.CHANNEL_FOLDER_LINK = config.CHANNEL_FOLDER_LINK, ""
-check("мутація: без CHANNEL_FOLDER_LINK 22304 знову проходить — ріже саме це правило",
+_papka_sub, config.CHANNEL_SUBSCRIBE_WORDS = config.CHANNEL_SUBSCRIBE_WORDS, ""
+check("мутація: без CHANNEL_FOLDER_LINK (і заклику підписатися) 22304 знову проходить — ріже саме це правило",
       _papka(NALYCHKA, True, "ToBeOr_Official")[0])
-config.CHANNEL_FOLDER_LINK = _papka_pat
+config.CHANNEL_FOLDER_LINK, config.CHANNEL_SUBSCRIBE_WORDS = _papka_pat, _papka_sub
+check("папка без слова «підпишіться» — ріже саме правило папки",
+      not _papka('Головні регіональні медіа в одній папці: <a href="https://t.me/addlist/Qu7Mb7pU5_w1NDcy">папка</a>, а також окремо — '
+                 'новини Півдня, Сибіру й Уралу щодня з перевіркою фактів і без пропаганди.', False, "ToBeOr_Official")[0])
+
+
+block("08.12.2026 (2) — заклик підписатися на чужий канал: frontline_analytics/493 «Дике Поле», реклама каналів у ToBeOr")
+# Знайдено тестом «протестуй новинар»: ні «рекомендую», ні «Реклама» — наказ «підписуйтеся» і посилання на інший канал.
+DYKE_POLE = "<i><b>🔥</b></i><b>До вашої уваги канал</b> <a href=\"https://t.me/dyke_pole\">\"Дике Поле\"</a>\n\n<b>Адміни працюють над якісним і цікавим контентом стосовно війни та геополітики, роблять власний аналіз подій світового масштабу. Дуже активно волонтерять.\n\nПідтримайте хлопців в їхньому ділі і підписуйтеся, а вони в свою чергу порадують вас якісним контентом.\n\nПідписуйтеся<i><b>👇</b></i></b>\n<a href=\"https://t.me/dyke_pole\">Дике Поле</a>"
+WORLDS = "<b>Мировая политика </b><a href=\"https://t.me/+rvrNRYkTPVllYTE0\"><b>окончательно</b></a><b> превратилась в цирк. Только клоуны теперь с ядерным оружием.</b>\n\nТрамп угрожает, Путин воюет, европейские политики спорят, диктаторы строят грандиозные планы. А мир каждый день подбрасывает сюжеты, которые ещё вчера показались бы слишком абсурдными даже для политической сатиры.\n\n<b>«Мировые Конфликты»</b> — канал о войнах, революциях, <a href=\"https://t.me/+rvrNRYkTPVllYTE0\">международных скандалах</a> и политических безумствах со всего света.\n\nЗдесь не только главные новости, но и неожиданные истории, яркие видео, политические курьёзы и едкие комментарии.\n\n<b>Если от происходящего в мире хочется одновременно смеяться и хвататься за голову — тебе сюда.</b>\n\n<i><b>👉</b></i> <b>Подписывайся: </b><a href=\"https://t.me/+rvrNRYkTPVllYTE0\"><b>@worldsconflict</b></a>\n<a href=\"https://t.me/+rvrNRYkTPVllYTE0\">https://t.me/worldsconflict</a>"
+GSHTAB = "<b>Україна має сили!</b>\n\nПовітряні, сухопутні, морські,\nдесантно-штурмові,\nобʼєднані і спеціальні,\nбезпілотні і надприродні,\nморальні і фізичні,\nвже не перші, але й не останні.\n\nСили опору і сили духу,\nсили ненависті і помсти,\nсили добра і сили любові…\n\nВ мене є ти.\n\n<b>Україна має сили.\nЗбройні Сили України.</b>\n\n<a href=\"https://t.me/+KOc4lY29RT81ZGNi\"><b>Підписатися на офіційний Telegram-канал Генерального штабу ЗСУ</b></a><b>\n\n<i><b>🇺🇦</b></i> </b><a href=\"https://www.zsu.gov.ua/\"><b>Сайт Збройних Сил України</b></a>"
+_r = _papka(DYKE_POLE, True, "frontline_analytics")
+check("frontline_analytics/493 «До вашої уваги канал „Дике Поле“… Підписуйтеся» — не йде",
+      _r[1].startswith("реклама чужого каналу («"), _r)
+_r = _papka(WORLDS, True, "ToBeOr_Official")
+check("ToBeOr_Official/22062 «Мировые Конфликты… Подписывайся» (запрошення t.me/+…) — не йде", not _r[0], _r)
+_r = _papka(GSHTAB, True, "tgp_news")
+check("tgp_news/126115 Генштаб «Україна має сили» з підписом «Підписатися на офіційний Telegram-канал» — іде", _r[0], _r)
+check("заклик підписатися на СВІЙ канал (посилання з ім'ям каналу) — не реклама",
+      n.is_channel_subscribe_promo('Підписуйтесь на <a href="https://t.me/tgp_news">ТГП</a>, щоб не пропустити головне.', "tgp_news") is None)
+check("«підписав» — не заклик: «Президент підписав закон», посилання на канал ОП — не реклама",
+      n.is_channel_subscribe_promo('Президент підписав закон про мобілізацію, повідомляє <a href="https://t.me/V_Zelenskiy_official">канал Зеленського</a>.', "tgp_news") is None)
+_r = _papka(_PAPKA_NEWS + '\n\nПідписуйтесь на <a href="https://t.me/tgp_news">ТГП</a>', False, "tgp_news")
+check("свій підпис «Підписуйтесь на ТГП» останнім рядком — зрізається, новина йде", _r[0], _r)
+_sub_pat, config.CHANNEL_SUBSCRIBE_WORDS = config.CHANNEL_SUBSCRIBE_WORDS, ""
+check("мутація: без CHANNEL_SUBSCRIBE_WORDS «Дике Поле» знову проходить — ріже саме це правило",
+      _papka(DYKE_POLE, True, "frontline_analytics")[0])
+config.CHANNEL_SUBSCRIBE_WORDS = _sub_pat
+
+
+block("08.12.2026 (3) — правка в дзеркало: частина без змін не дає голої позначки (ShrikeNews/34541)")
+# 14:07 у WhatsApp пішло голе «✏️ Канал виправив новину:», а виправлений хвіст — окремо без позначки.
+_it = n.mirror_edit_items([{"not_modified": True},
+                           {"message_id": 7, "text": "Ці перші випадки перехоплення на зустрічному курсі.",
+                            "entities": [{"type": "bold", "offset": 0, "length": 3}]}])
+check("незмінена частина в дзеркало не йде — одне повідомлення", len(_it) == 1, str(_it)[:120])
+check("позначка — на виправленій частині",
+      bool(_it) and _it[0]["text"].startswith(config.MIRROR_EDIT_MARK) and "зустрічному" in _it[0]["text"], str(_it)[:120])
+_shift = len(config.MIRROR_EDIT_MARK.encode("utf-16-le")) // 2
+check("розмітку виправленої частини зсунуто на позначку", bool(_it) and _it[0]["entities"][0]["offset"] == _shift)
+check("усі частини без змін — дзеркалу нічого", n.mirror_edit_items([{"not_modified": True}, {"not_modified": True}]) == [])
+_it = n.mirror_edit_items([{"message_id": 1, "photo": [{"file_id": "x"}], "caption": "Перша частина"},
+                           {"message_id": 2, "text": "Друга частина"}])
+check("обидві частини змінились — позначка лише на першій",
+      len(_it) == 2 and _it[0]["caption"].startswith(config.MIRROR_EDIT_MARK)
+      and not _it[1]["text"].startswith(config.MIRROR_EDIT_MARK), str(_it)[:160])
 
 print("\n" + "═" * 62)
 print("  ПІДСУМОК: %s правильно, %s помилок" % (PASS, FAIL))

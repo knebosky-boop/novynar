@@ -810,6 +810,48 @@ def is_channel_folder_promo(text):
     return bool(pat and re.search(pat, text or "", re.IGNORECASE))
 
 
+# Посилання на канал (не на пост): t.me/<ім'я> або запрошення t.me/+… / joinchat.
+TME_CHANNEL_LINK = re.compile(
+    r'href="https?://t\.me/(\+[\w-]+|joinchat/[\w-]+|'
+    r'(?!addlist/|share/|boost/)[A-Za-z0-9_]{4,})/?(?:\?[^"]*)?"', re.IGNORECASE)
+
+
+def is_channel_subscribe_promo(text, channel=""):
+    """Заклик підписатися на ЧУЖИЙ канал: «До вашої уваги канал … Підписуйтеся».
+
+    frontline_analytics/493 і реклама каналів у ToBeOr_Official (08.12.2026):
+    ні «рекомендую», ні «Реклама» — лише наказ «підписуйтеся» і посилання на
+    інший канал. Свій канал (посилання з ім'ям цього каналу) не рахуємо, а
+    власний підпис «Підпишись на канал» останнім рядком раніше знімає
+    cut_signature(). Рядки «підписатися на офіційний канал …» — підпис
+    першоджерела (Генштаб), заклику не дають. Повертає слово-заклик або None."""
+    words = getattr(config, "CHANNEL_SUBSCRIBE_WORDS", "")
+    if not words or not text:
+        return None
+    skip = getattr(config, "CHANNEL_SUBSCRIBE_SKIP", "")
+    own = (channel or "").lower()
+    call = None
+    for ln in text.split("\n"):
+        low = visible(ln).lower()
+        if skip and re.search(skip, low):
+            continue
+        # «🌆 Подписаться | Предложить новость» з посиланням на сам канал —
+        # власний підпис (dobropillya_td), а не заклик іти до чужих.
+        if own and any(m.group(1).lower() == own for m in TME_CHANNEL_LINK.finditer(ln)):
+            continue
+        m = re.search(words, low)
+        if m:
+            call = m.group(0)
+            break
+    if not call:
+        return None
+    # Бот (ім'я на «bot») — не канал: «бот для зв'язку» буває в підписі.
+    if any(m.group(1).lower() != own and not m.group(1).lower().endswith("bot")
+           for m in TME_CHANNEL_LINK.finditer(text)):
+        return call
+    return None
+
+
 # Канали ховають реквізити омографами: у Звіздця «РayPal» написано кириличною
 # «Р», і підстрокою "paypal" воно не знаходиться. Зводимо до латиниці.
 HOMOGLYPHS = str.maketrans("аᅠвгдеєзіїкмнорстухАВГДЕЄЗІЇКМНОРСТУХ",
@@ -1395,6 +1437,9 @@ def passes_filters(text, has_media, channel=None, is_reply=False, reply_text="")
         return False, "реклама чужого каналу"
     if is_channel_folder_promo(text):
         return False, "реклама чужих каналів (папка t.me/addlist)"
+    sub = is_channel_subscribe_promo(text, channel)
+    if sub:
+        return False, "реклама чужого каналу («%s» + посилання на канал)" % sub
     ad = is_ad(text)
     if ad:
         return False, "реклама послуг («%s»)" % ad
@@ -2464,12 +2509,17 @@ def mirror_edit_items(edited):
     base = 10 ** 13 + int(time.time() * 1000) * 10
     out = []
     for i, res in enumerate(edited):
-        if not isinstance(res, dict):
+        # {"not_modified": True} — частина, якої правка не торкнулась (api() так
+        # відповідає на «message is not modified»). Тексту в ній немає: 08.12.2026
+        # правка ShrikeNews/34541 пішла в дзеркало голою позначкою «✏️ Канал
+        # виправив новину:» окремим повідомленням, а виправлений хвіст — без неї.
+        # Позначка — на першу частину, яка справді змінилась.
+        if not isinstance(res, dict) or res.get("not_modified"):
             continue
         it = dict(res)
         it["message_id"] = base + i
         it["date"] = int(time.time())
-        if i == 0:
+        if not out:
             key = "caption" if "caption" in it or it.get("photo") or it.get("video") else "text"
             ents = "caption_entities" if key == "caption" else "entities"
             it[key] = mark + (it.get(key) or "")
