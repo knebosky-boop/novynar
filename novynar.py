@@ -798,6 +798,18 @@ def is_channel_promo(text):
     return None
 
 
+def is_channel_folder_promo(text):
+    """Запрошення в папку чужих каналів (t.me/addlist/…) у тілі поста.
+
+    ToBeOr_Official/22304 (08.12.2026): під рекламною вставкою — «Подпишитесь
+    на общую папку или выберите канал по своему региону» і десять посилань на
+    чужі канали. Дивимось на адресу посилання, а не на видимий текст: слово
+    «папка» буває й у новинах. Рядок-підпис із папкою під справжньою новиною
+    сюди не доходить — його раніше знімає cut_signature()."""
+    pat = getattr(config, "CHANNEL_FOLDER_LINK", "")
+    return bool(pat and re.search(pat, text or "", re.IGNORECASE))
+
+
 # Канали ховають реквізити омографами: у Звіздця «РayPal» написано кириличною
 # «Р», і підстрокою "paypal" воно не знаходиться. Зводимо до латиниці.
 HOMOGLYPHS = str.maketrans("аᅠвгдеєзіїкмнорстухАВГДЕЄЗІЇКМНОРСТУХ",
@@ -1381,6 +1393,8 @@ def passes_filters(text, has_media, channel=None, is_reply=False, reply_text="")
     promo = is_channel_promo(text)
     if promo:
         return False, "реклама чужого каналу"
+    if is_channel_folder_promo(text):
+        return False, "реклама чужих каналів (папка t.me/addlist)"
     ad = is_ad(text)
     if ad:
         return False, "реклама послуг («%s»)" % ad
