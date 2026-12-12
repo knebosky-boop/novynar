@@ -2958,10 +2958,12 @@ check("невдачі ближче 5 хв до врахованої не рах�
       "спроб ssh %s" % len(_ssh))
 _push_at(5, 255)
 check("друга врахована невдача — ще мовчимо", not _said and n.get_state("mirror_fails") == "2")
-_push_at(10, "timeout")
-check("третя (тайм-аут) — один лист власниці", len(_said) == 1 and _said[0][0] == 111, str(len(_said)))
+_push_at(10, 255)
+check("третя — один лист власниці", len(_said) == 1 and _said[0][0] == 111, str(len(_said)))
 check("у листі: скільки спроб, з котрої години і причина",
       bool(_said) and "3 спроби поспіль" in _said[0][1] and "немає зв'язку" in _said[0][1], _said[0][1][:60] if _said else "")
+check("ssh не під'єднався — лист «Сервер не відповідає» з Оболонню",
+      bool(_said) and _said[0][1].startswith("⚠️ Сервер не відповідає") and "Оболонь" in _said[0][1])
 check("новина з черги не загубилась", _queue() == 1)
 _push_at(15, 255)
 _push_at(20, 1)
@@ -3004,6 +3006,20 @@ n.api = _api_p
 _push_at(95, 255)
 check("наступна невдача — лист таки пішов", len(_said) == 1 and n.get_state("mirror_alarm"))
 _push_at(100, 0)
+_said.clear()
+
+# 13.12.2026: обірвана передача (тайм-аут при живому з'єднанні, як 12.12 о 20:35) — лист про WhatsApp, не про сервер
+with n.db() as c:
+    c.execute("INSERT INTO mirror (payload, ts) VALUES (?, ?)", ('{"items": []}', _clock[0]))
+for m in (110, 115, 120):
+    _push_at(m, "timeout")
+check("тайм-аут: лист «Новини не доходять у WhatsApp», без «під загрозою»",
+      len(_said) == 1 and _said[0][1].startswith("⚠️ Новини не доходять у WhatsApp") and "під загрозою" not in _said[0][1]
+      and "за 90 с" in _said[0][1], _said[0][1][:70] if _said else "")
+_push_at(125, 0)
+check("тайм-аут минув — «знову доходять у WhatsApp», не «сервер знову відповідає»",
+      len(_said) == 2 and "знову доходять у WhatsApp" in _said[1][1] and not n.get_state("mirror_alarm_kind"),
+      _said[-1][1][:60])
 _said.clear()
 
 # лист власниці не лізе в дзеркало, навіть якщо пульс спрацював посеред send_post

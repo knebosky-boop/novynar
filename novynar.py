@@ -2112,9 +2112,12 @@ def _mirror_pulse(ok, why):
             return
         since = int(get_state("mirror_fail_since", now) or now)
         if get_state("mirror_alarm") and owner_id:
-            _pulse_say(owner_id, "✅ Сервер знову відповідає (не відповідав %s хв, з %s)."
-                       % (max(1, (now - since) // 60), datetime.fromtimestamp(since).strftime("%d.%m %H:%M")))
-        for k in ("mirror_fails", "mirror_fail_last", "mirror_fail_since", "mirror_alarm"):
+            mins, first = max(1, (now - since) // 60), datetime.fromtimestamp(since).strftime("%d.%m %H:%M")
+            if get_state("mirror_alarm_kind") == "wa":
+                _pulse_say(owner_id, "✅ Новини знову доходять у WhatsApp (затримка %s хв, з %s)." % (mins, first))
+            else:
+                _pulse_say(owner_id, "✅ Сервер знову відповідає (не відповідав %s хв, з %s)." % (mins, first))
+        for k in ("mirror_fails", "mirror_fail_last", "mirror_fail_since", "mirror_alarm", "mirror_alarm_kind"):
             set_state(k, "")
         log.info("пульс сервера: доставка пройшла, лічильник невдач скинуто")
         return
@@ -2129,11 +2132,23 @@ def _mirror_pulse(ok, why):
     log.warning("пульс сервера: доставка не пройшла (%s з %s)", fails, need or "—")
     if need and fails >= need and not get_state("mirror_alarm") and owner_id:
         since = int(get_state("mirror_fail_since", now) or now)
-        if _pulse_say(owner_id, "⚠️ Сервер не відповідає: %s спроби поспіль не пройшли (перша — %s).\n"
-                      "Новини Вам ідуть як завжди; під загрозою сервер — Оболонь, Практикант, ранкова "
-                      "автоматика. Причина: %s."
-                      % (fails, datetime.fromtimestamp(since).strftime("%d.%m %H:%M"), why or "невідома")):
+        # 13.12.2026: «немає зв'язку» (ssh не під'єднався) — справді може лежати сервер; решта (передача
+        # обірвалась, приймач відмовив) — сервер живий, не дійшла лише новина у WhatsApp. 12.12 о 20:35
+        # обірвана передача картинки дала лист «під загрозою Оболонь, Практикант» — це лякало даремно.
+        server = (why or "").startswith("немає зв'язку")
+        first = datetime.fromtimestamp(since).strftime("%d.%m %H:%M")
+        if server:
+            text = ("⚠️ Сервер не відповідає: %s спроби поспіль не пройшли (перша — %s).\n"
+                    "Новини Вам ідуть як завжди; під загрозою сервер — Оболонь, Практикант, ранкова "
+                    "автоматика. Причина: %s." % (fails, first, why))
+        else:
+            text = ("⚠️ Новини не доходять у WhatsApp: %s спроби поспіль не пройшли (перша — %s).\n"
+                    "Сервер на зв'язку — Оболонь, Практикант і автоматику це не зачіпає; у Telegram новини "
+                    "йдуть як завжди, у WhatsApp підуть, щойно передача пройде. Причина: %s."
+                    % (fails, first, why or "невідома"))
+        if _pulse_say(owner_id, text):
             set_state("mirror_alarm", now)     # не вдалось надіслати — спробуємо з наступною невдачею
+            set_state("mirror_alarm_kind", "server" if server else "wa")
 
 
 def _pulse_say(uid, text):
@@ -2201,7 +2216,8 @@ def mirror_push():
                     input=r["payload"].encode(), capture_output=True, timeout=90)
             except Exception as e:
                 log.warning("дзеркало: сервер не відповів (%s), лишаю %s у черзі", e, len(rows))
-                mirror_pulse(False, "немає зв'язку (%s)" % type(e).__name__)
+                mirror_pulse(False, "передача новини обірвалась — за 90 с не дійшла до кінця"
+                             if isinstance(e, subprocess.TimeoutExpired) else "немає зв'язку (%s)" % type(e).__name__)
                 return
             if p.returncode != 0:
                 err = p.stderr.decode(errors="replace")[-200:].strip()
