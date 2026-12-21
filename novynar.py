@@ -489,6 +489,10 @@ def is_alert(text):
     low = (text or "").lower()
 
     hits = [m for m in config.ALERT_MARKERS if starts_word(low, m)]
+    limit = getattr(config, "ALERT_DIRECTION_MAX_LEN", 0)
+    if hits and limit and bare_len(text) > limit and \
+            all(m in getattr(config, "ALERT_DIRECTION", ()) for m in hits):
+        hits = []                       # самий напрямок у розгорнутому тексті — новина (21.12.2026)
     if hits and not (len(low) > 600 and len(hits) < 3):
         return hits[0]
 
@@ -822,6 +826,10 @@ def is_holiday_greeting(text):
     low = visible(text).lower()
     m = re.search(getattr(config, "HOLIDAY_PATTERNS", r"$^"), low)
     if not m or not re.search(getattr(config, "HOLIDAY_GREET", r"$^"), low):
+        return ""
+    # Новина про свято (опитування, удар, «повідомляє») — не привітання (dobropillya_td/74598, 21.12.2026).
+    if re.search(getattr(config, "HOLIDAY_NEWS", r"$^"), low) or is_casualty_report(text) or \
+            is_strike_report(text) or any(starts_word(low, w) for w in getattr(config, "NEWS_MARKERS", [])):
         return ""
     return m.group(0)
 
