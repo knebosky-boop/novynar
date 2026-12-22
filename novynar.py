@@ -888,6 +888,89 @@ def is_channel_subscribe_promo(text, channel=""):
     return None
 
 
+def reads_like_news(text):
+    """Чи має пост ознаки новини: жертви, влучання, заява, NEWS_MARKERS, джерело в кінці."""
+    vis = re.sub(r"\s+", " ", visible(text)).strip()
+    low = vis.lower()
+    return bool(is_casualty_report(text) or is_strike_report(text) or is_statement(text)
+                or any(starts_word(low, w) for w in getattr(config, "NEWS_MARKERS", []))
+                or re.search(getattr(config, "REPLY_QUIP_SOURCE", r"$^"), vis)
+                or re.search(getattr(config, "AD_SCAM_NEWS", r"$^"), low))
+
+
+def is_channel_invite_ad(text):
+    """Реклама чужого каналу без «підпишіться»: запрошення t.me/+… і фраза про канал.
+
+    «В новом канале — его главные прогнозы» (ToBeOr_Official/22128), «канал коллеги Тимура»
+    (21751). Саме лише запрошення нічого не ріже: Смолій ховає своє в слово новини. Рядок
+    «офіційний канал» — підпис першоджерела, його пропускаємо. Повертає фразу або ""."""
+    link = getattr(config, "CHANNEL_INVITE_LINK", "")
+    if not link or not re.search(link, text or "", re.IGNORECASE) or reads_like_news(text):
+        return ""
+    skip = getattr(config, "CHANNEL_SUBSCRIBE_SKIP", "")
+    for ln in text.split("\n"):
+        low = visible(ln).lower()
+        if skip and re.search(skip, low):
+            continue
+        for pat in getattr(config, "CHANNEL_INVITE_CUES", []):
+            m = re.search(pat, low)
+            if m:
+                return m.group(0).strip()
+    return ""
+
+
+def is_link_ad(text, channel=""):
+    """Реклама, де продає посилання: вілла на Балі (ToBeOr_Official/22424, 22.12.2026).
+
+    is_service_ad() чекає телефона, @ніка чи «пишіть», а тут лише адреса сайту. Назви каналу
+    в чужій адресі досить самої; «utm_medium=paid» з телеграму — теж, якщо пост не схожий на
+    новину. Інакше потрібні дві різні ознаки мови продавця (AD_CALL_SIGNS, AD_OFFER_SIGNS);
+    пост, схожий на новину, і пост без звертання до читача — ще по одній. Решта платних міток
+    (cpc, не з телеграму) — лише одна ознака: так мітять і звичайні статті (LIGA.net,
+    просунуте у Facebook). Повертає, що спрацювало, або ""."""
+    need = getattr(config, "AD_SIGNS_MIN", 0)
+    if not need or not text:
+        return ""
+    # Адреса буває екранована двічі («&amp;amp;utm_medium=paid» стояло вже в каналі).
+    links = [html_mod.unescape(html_mod.unescape(u)) for u in re.findall(r'href="([^"]+)"', text)]
+    # Посилання на допис телеграму — джерело новини, а не вітрина.
+    links = [u for u in links if not re.match(r"https?://(t|telegram)\.me/(s/)?\w+/\d+", u, re.IGNORECASE)]
+    if not links:
+        return ""
+    news, paid = reads_like_news(text), ""
+    # Ім'я каналу шукаємо в шляху й параметрах, а не в домені: yigal-levin.chatgpt.site — його власна сторінка.
+    tags = [t for t in (getattr(config, "AD_LINK_TAG", {}).get(channel or ""),
+                        channel and r"[=/_-]%s(?![a-z])" % re.escape(channel).replace("_", "[-_]?")) if t]
+    for u in links:
+        if re.match(getattr(config, "AD_LINK_OWN", r"$^"), u, re.IGNORECASE):
+            continue
+        m = re.search(getattr(config, "AD_LINK_PAID", r"$^"), u, re.IGNORECASE)
+        if m and not news and re.search(getattr(config, "AD_LINK_TG", r"$^"), u, re.IGNORECASE):
+            return m.group(0)[1:]
+        m = re.search(getattr(config, "AD_LINK_MAYBE", r"$^"), u, re.IGNORECASE)
+        if m:
+            paid = m.group(0)[1:]
+        path = re.sub(r"^https?://[^/?#]+", "", u)
+        if re.match(r"https?://(t|telegram)\.me/", u, re.IGNORECASE):
+            # У телеграмі ім'я каналу — це він сам (t.me/ToBeOr_Official, serhii_flash_contact_bot);
+            # мітка рекламодавця буває лише в параметрі бота: scribe_ai_bot?start=p_tobeor.
+            path = path.partition("?")[2] and "?" + path.partition("?")[2]
+        m = next((m for m in (re.search(t, path, re.IGNORECASE) for t in tags) if m), None)
+        if m:
+            return "мітка каналу в адресі: %s" % m.group(0).strip("/=_-")
+    low = re.sub(r"\s+", " ", visible(text)).lower()
+
+    def signs(name):
+        found = (re.search(p, low) for p in getattr(config, name, []))
+        return [m.group(0).strip() for m in found if m]
+    call, offer = signs("AD_CALL_SIGNS"), signs("AD_OFFER_SIGNS")
+    score = len(call) + len(offer) + (1 if paid else 0)
+    if score < need:
+        return ""
+    need += (1 if news else 0) + (0 if call or paid else 1)
+    return " + ".join(([paid] if paid else []) + call + offer)[:80] if score >= need else ""
+
+
 # Канали ховають реквізити омографами: у Звіздця «РayPal» написано кириличною
 # «Р», і підстрокою "paypal" воно не знаходиться. Зводимо до латиниці.
 HOMOGLYPHS = str.maketrans("аᅠвгдеєзіїкмнорстухАВГДЕЄЗІЇКМНОРСТУХ",
@@ -1482,6 +1565,12 @@ def passes_filters(text, has_media, channel=None, is_reply=False, reply_text="")
     sub = is_channel_subscribe_promo(text, channel)
     if sub:
         return False, "реклама чужого каналу («%s» + посилання на канал)" % sub
+    invite = is_channel_invite_ad(text)
+    if invite:
+        return False, "реклама чужого каналу («%s» + запрошення)" % invite
+    link_ad = is_link_ad(text, channel)
+    if link_ad:
+        return False, "реклама за посиланням («%s»)" % link_ad
     ad = is_ad(text)
     if ad:
         return False, "реклама послуг («%s»)" % ad
